@@ -118,12 +118,16 @@ func (c *Connector) CreateUser(ctx context.Context, user *database.User) error {
 
 func (c *Connector) GetUser(ctx context.Context, name string) (*database.User, error) {
 	// A miss below only means "deleted" once pg_roles is known to be readable.
-	if err := c.CheckReadAccess(ctx, database.ReadScopeUser); err != nil {
+	err := c.CheckReadAccess(ctx, database.ReadScopeUser)
+	if isDatabaseMissing(err) {
+		return nil, nil // database dropped outside Terraform — caller will RemoveResource
+	}
+	if err != nil {
 		return nil, err
 	}
 
 	u := &database.User{Name: name}
-	err := readUserInto(ctx, c.pool, u)
+	err = readUserInto(ctx, c.pool, u)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil // resource gone outside Terraform — caller will RemoveResource
 	}
@@ -160,6 +164,9 @@ func (c *Connector) UpdateUser(ctx context.Context, user *database.User) error {
 func (c *Connector) DeleteUser(ctx context.Context, name string) error {
 	return withRetry(ctx, func() error {
 		_, err := c.pool.Exec(ctx, fmt.Sprintf("DROP ROLE IF EXISTS %s", quoteIdentifier(name)))
+		if isDatabaseMissing(err) {
+			return nil
+		}
 		return err
 	})
 }
