@@ -6,9 +6,11 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mews/terraform-provider-azsqlaccess/internal/database"
 	"github.com/pashagolub/pgxmock/v5"
 )
@@ -108,5 +110,102 @@ func TestGetRoleMember_WithoutVisibility_ErrorsRatherThanReportingAbsent(t *test
 	}
 	if rm != nil {
 		t.Errorf("expected no membership alongside the error, got %+v", rm)
+	}
+}
+
+// databaseMissingErr mimics pgx's connect failure when the target database has
+// been dropped: the server's FATAL 3D000 nested inside the connect error chain.
+func databaseMissingErr() error {
+	return fmt.Errorf("failed to connect to `database=mydb`: %w", errors.Join(
+		fmt.Errorf("server error: %w", &pgconn.PgError{
+			Severity: "FATAL",
+			Code:     "3D000",
+			Message:  `database "mydb" does not exist`,
+		}),
+	))
+}
+
+func TestGetUser_DatabaseMissing_ReportsAbsent(t *testing.T) {
+	c, pool := newUngatedConnector(t)
+	pool.ExpectQuery(probeCatalogAccessSQL).WillReturnError(databaseMissingErr())
+
+	user, err := c.GetUser(context.Background(), "juan.perez@milanesa.com")
+	if err != nil {
+		t.Fatalf("a dropped database must read as absent; got %v", err)
+	}
+	if user != nil {
+		t.Errorf("expected no user, got %+v", user)
+	}
+}
+
+func TestGetRoleMember_DatabaseMissing_ReportsAbsent(t *testing.T) {
+	c, pool := newUngatedConnector(t)
+	pool.ExpectQuery(probeCatalogAccessSQL).WillReturnError(databaseMissingErr())
+
+	rm, err := c.GetRoleMember(context.Background(), "pg_read_all_data", "juan.perez@milanesa.com")
+	if err != nil {
+		t.Fatalf("a dropped database must read as absent; got %v", err)
+	}
+	if rm != nil {
+		t.Errorf("expected no membership, got %+v", rm)
+	}
+}
+
+func TestDeleteRoleMember_DatabaseMissing_NoOp(t *testing.T) {
+	c, pool := newUngatedConnector(t)
+	pool.ExpectQuery(probeCatalogAccessSQL).WillReturnError(databaseMissingErr())
+
+	if err := c.DeleteRoleMember(context.Background(), "pg_read_all_data", "juan.perez@milanesa.com"); err != nil {
+		t.Fatalf("delete against a dropped database must be a no-op; got %v", err)
+	}
+}
+
+// Only a missing database means the resource is gone; any other server error on
+// connect, such as an authentication failure, must still fail the read.
+func TestGetUser_OtherConnectError_Propagates(t *testing.T) {
+	c, pool := newUngatedConnector(t)
+	pool.ExpectQuery(probeCatalogAccessSQL).WillReturnError(
+		&pgconn.PgError{Severity: "FATAL", Code: "28000", Message: "no pg_hba.conf entry"},
+	)
+
+	if _, err := c.GetUser(context.Background(), "juan.perez@milanesa.com"); err == nil {
+		t.Fatal("expected the connect error to propagate")
+	}
+}
+
+// The probe is memoised per database, so a database dropped after it resolved
+// surfaces on the catalog query itself.
+func TestGetUser_DatabaseMissingAfterProbe_ReportsAbsent(t *testing.T) {
+	c, pool, _ := newMockedConnector(t)
+	pool.ExpectQuery(readUserSQL).WithArgs("juan.perez@milanesa.com").WillReturnError(databaseMissingErr())
+
+	user, err := c.GetUser(context.Background(), "juan.perez@milanesa.com")
+	if err != nil {
+		t.Fatalf("a dropped database must read as absent; got %v", err)
+	}
+	if user != nil {
+		t.Errorf("expected no user, got %+v", user)
+	}
+}
+
+func TestGetRoleMember_DatabaseMissingAfterProbe_ReportsAbsent(t *testing.T) {
+	c, pool, _ := newMockedConnector(t)
+	pool.ExpectQuery(checkMembershipSQL).WithArgs("r", "m").WillReturnError(databaseMissingErr())
+
+	rm, err := c.GetRoleMember(context.Background(), "r", "m")
+	if err != nil {
+		t.Fatalf("a dropped database must read as absent; got %v", err)
+	}
+	if rm != nil {
+		t.Errorf("expected no membership, got %+v", rm)
+	}
+}
+
+func TestDeleteRoleMember_DatabaseMissingAfterProbe_NoOp(t *testing.T) {
+	c, pool, _ := newMockedConnector(t)
+	pool.ExpectQuery(checkMembershipSQL).WithArgs("r", "m").WillReturnError(databaseMissingErr())
+
+	if err := c.DeleteRoleMember(context.Background(), "r", "m"); err != nil {
+		t.Fatalf("delete against a dropped database must be a no-op; got %v", err)
 	}
 }

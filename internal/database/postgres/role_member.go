@@ -16,12 +16,18 @@ import (
 // Returns nil if the membership does not exist (not an error — just absent),
 // which is only trustworthy once the catalogs behind it are known to be readable.
 func (c *Connector) GetRoleMember(ctx context.Context, role, member string) (*database.RoleMember, error) {
-	if err := c.CheckReadAccess(ctx, database.ReadScopeRoleMember); err != nil {
+	err := c.CheckReadAccess(ctx, database.ReadScopeRoleMember)
+	if isDatabaseMissing(err) {
+		// The membership is server-level and outlives the database; the provider
+		// only forgets it, so a delete skips the REVOKE.
+		return nil, nil // database dropped outside Terraform
+	}
+	if err != nil {
 		return nil, err
 	}
 
 	var exists int
-	err := c.pool.QueryRow(ctx, `
+	err = c.pool.QueryRow(ctx, `
 		SELECT 1
 		FROM pg_auth_members am
 		JOIN pg_roles r ON am.roleid = r.oid
@@ -31,8 +37,8 @@ func (c *Connector) GetRoleMember(ctx context.Context, role, member string) (*da
 		role, member,
 	).Scan(&exists)
 
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil // membership absent — not an error
+	if errors.Is(err, pgx.ErrNoRows) || isDatabaseMissing(err) {
+		return nil, nil // membership absent, or its database dropped — not an error
 	}
 	if err != nil {
 		return nil, fmt.Errorf("GetRoleMember: %w", err)

@@ -22,6 +22,14 @@ func isDeadlock(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
 }
 
+// isDatabaseMissing reports whether err is the server refusing the connection
+// because the target database does not exist (SQLSTATE 3D000), such as after
+// it was dropped outside Terraform.
+func isDatabaseMissing(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "3D000"
+}
+
 // withRetry executes op with exponential backoff, retrying only on deadlock (40P01).
 // The retry loop is shared with the mssql package via database.Retry.
 func withRetry(ctx context.Context, op func() error) error {

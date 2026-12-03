@@ -506,3 +506,11 @@ func TestGetUser_ReadsSearchPath(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteUser_DatabaseMissing_NoOp(t *testing.T) {
+	c, pool, _ := newMockedConnector(t)
+	pool.ExpectExec(`DROP ROLE IF EXISTS "x"`).WillReturnError(databaseMissingErr())
+	if err := c.DeleteUser(context.Background(), "x"); err != nil {
+		t.Fatalf("delete against a dropped database must be a no-op; got %v", err)
+	}
+}
