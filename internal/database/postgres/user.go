@@ -120,6 +120,8 @@ func (c *Connector) GetUser(ctx context.Context, name string) (*database.User, e
 	// A miss below only means "deleted" once pg_roles is known to be readable.
 	err := c.CheckReadAccess(ctx, database.ReadScopeUser)
 	if isDatabaseMissing(err) {
+		// The role itself is server-level and outlives its database; the
+		// provider only forgets it.
 		return nil, nil // database dropped outside Terraform — caller will RemoveResource
 	}
 	if err != nil {
@@ -128,7 +130,7 @@ func (c *Connector) GetUser(ctx context.Context, name string) (*database.User, e
 
 	u := &database.User{Name: name}
 	err = readUserInto(ctx, c.pool, u)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || isDatabaseMissing(err) {
 		return nil, nil // resource gone outside Terraform — caller will RemoveResource
 	}
 	if err != nil {

@@ -18,7 +18,9 @@ import (
 func (c *Connector) GetRoleMember(ctx context.Context, role, member string) (*database.RoleMember, error) {
 	err := c.CheckReadAccess(ctx, database.ReadScopeRoleMember)
 	if isDatabaseMissing(err) {
-		return nil, nil // database dropped outside Terraform — membership gone with it
+		// The membership is server-level and outlives the database; the provider
+		// only forgets it, so a delete skips the REVOKE.
+		return nil, nil // database dropped outside Terraform
 	}
 	if err != nil {
 		return nil, err
@@ -35,8 +37,8 @@ func (c *Connector) GetRoleMember(ctx context.Context, role, member string) (*da
 		role, member,
 	).Scan(&exists)
 
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil // membership absent — not an error
+	if errors.Is(err, pgx.ErrNoRows) || isDatabaseMissing(err) {
+		return nil, nil // membership absent, or its database dropped — not an error
 	}
 	if err != nil {
 		return nil, fmt.Errorf("GetRoleMember: %w", err)

@@ -172,3 +172,40 @@ func TestGetUser_OtherConnectError_Propagates(t *testing.T) {
 		t.Fatal("expected the connect error to propagate")
 	}
 }
+
+// The probe is memoised per database, so a database dropped after it resolved
+// surfaces on the catalog query itself.
+func TestGetUser_DatabaseMissingAfterProbe_ReportsAbsent(t *testing.T) {
+	c, pool, _ := newMockedConnector(t)
+	pool.ExpectQuery(readUserSQL).WithArgs("juan.perez@milanesa.com").WillReturnError(databaseMissingErr())
+
+	user, err := c.GetUser(context.Background(), "juan.perez@milanesa.com")
+	if err != nil {
+		t.Fatalf("a dropped database must read as absent; got %v", err)
+	}
+	if user != nil {
+		t.Errorf("expected no user, got %+v", user)
+	}
+}
+
+func TestGetRoleMember_DatabaseMissingAfterProbe_ReportsAbsent(t *testing.T) {
+	c, pool, _ := newMockedConnector(t)
+	pool.ExpectQuery(checkMembershipSQL).WithArgs("r", "m").WillReturnError(databaseMissingErr())
+
+	rm, err := c.GetRoleMember(context.Background(), "r", "m")
+	if err != nil {
+		t.Fatalf("a dropped database must read as absent; got %v", err)
+	}
+	if rm != nil {
+		t.Errorf("expected no membership, got %+v", rm)
+	}
+}
+
+func TestDeleteRoleMember_DatabaseMissingAfterProbe_NoOp(t *testing.T) {
+	c, pool, _ := newMockedConnector(t)
+	pool.ExpectQuery(checkMembershipSQL).WithArgs("r", "m").WillReturnError(databaseMissingErr())
+
+	if err := c.DeleteRoleMember(context.Background(), "r", "m"); err != nil {
+		t.Fatalf("delete against a dropped database must be a no-op; got %v", err)
+	}
+}
