@@ -514,3 +514,14 @@ func TestDeleteUser_DatabaseMissing_NoOp(t *testing.T) {
 		t.Fatalf("delete against a dropped database must be a no-op; got %v", err)
 	}
 }
+
+func TestConnector_CreateUser_SkipGraphLookup_Rejected(t *testing.T) {
+	c := &Connector{}
+	err := c.CreateUser(context.Background(), &database.User{
+		Type: "group", Name: "db.reader", SkipGraphLookup: true,
+		ObjectID: "00000000-0000-0000-0000-000000000000",
+	})
+	if err == nil || !strings.Contains(err.Error(), "only on Azure SQL") {
+		t.Fatalf("error = %v, want skip_graph_lookup rejected on PostgreSQL", err)
+	}
+}

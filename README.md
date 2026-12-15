@@ -44,6 +44,8 @@ The engine is selected **once** in `provider.Configure()` and injected into all 
 | `CreateUser` (type=user) | `CREATE USER [upn] FROM EXTERNAL PROVIDER` | `pgaadauth_create_principal(name, false, false)` |
 | `CreateUser` (type=group) | `CREATE USER [name] FROM EXTERNAL PROVIDER WITH OBJECT_ID = 'oid'` | `pgaadauth_create_principal_with_oid(name, oid, 'group', false, false)` |
 | `CreateUser` (type=service_principal) | `CREATE USER [name] FROM EXTERNAL PROVIDER WITH OBJECT_ID = 'oid'` | `pgaadauth_create_principal_with_oid(name, oid, 'service', false, false)` |
+| `CreateUser` (type=group, `skip_graph_lookup`) | `CREATE USER [name] WITH SID = <oid as uniqueidentifier bytes>, TYPE = X` | not supported |
+| `CreateUser` (type=service_principal, `skip_graph_lookup`) | `CREATE USER [name] WITH SID = <client_id as uniqueidentifier bytes>, TYPE = E` | not supported |
 | `GetUser` | `SELECT ... FROM sys.database_principals WHERE name = @name` | `SELECT oid, rolconfig FROM pg_roles WHERE rolname = $1` (`search_path` parsed from `rolconfig`) |
 | `UpdateUser` | `ALTER USER [name] WITH DEFAULT_SCHEMA = [schema]` | `ALTER ROLE "name" SET search_path TO "schema"` |
 | `DeleteUser` | `DROP USER IF EXISTS [name]` | `DROP ROLE IF EXISTS "name"` |
@@ -113,6 +115,8 @@ Creates a contained Entra identity inside a database. The `type` attribute deter
 
 The `object_id` is the **Object (principal) ID** shown in the Azure portal — the same value for both engines.
 
+On MSSQL, `FROM EXTERNAL PROVIDER` makes Azure SQL look the principal up in Microsoft Graph with the **server's** identity whenever the caller is a service principal, so that identity needs Graph read permissions (Directory Readers, or `User.Read.All`, `GroupMember.Read.All` and `Application.Read.All`). `skip_graph_lookup = true` creates a group or service principal from its Entra ID instead, which needs no Graph permission: the SID is `object_id` for a group and the **application (client) ID** (`client_id`) for a service principal. Azure SQL then does not check that the principal exists or that `name` matches its display name.
+
 #### Schema
 
 | Attribute | Type | Description |
@@ -122,6 +126,8 @@ The `object_id` is the **Object (principal) ID** shown in the Azure portal — t
 | `type` | string, required | `"user"`, `"group"`, or `"service_principal"` |
 | `name` | string, required | UPN (user) or display name (group, service_principal) |
 | `object_id` | string, required for group/sp | Entra Object (principal) ID UUID. Forbidden for type=user |
+| `client_id` | string, optional | Application (client) ID UUID. Only for type=service_principal; required there with `skip_graph_lookup` |
+| `skip_graph_lookup` | bool, optional | MSSQL only: create a group or service principal from its Entra ID, with no Microsoft Graph lookup |
 | `default_schema` | string, optional/computed | Default schema. MSSQL: `DEFAULT_SCHEMA` (default `dbo`). PostgreSQL: `search_path` (default `public`) |
 | `principal_id` | int64, computed | `sys.database_principals.principal_id` (MSSQL) or `pg_roles.oid` (PostgreSQL) |
 | `id` | string, computed | See import format below |

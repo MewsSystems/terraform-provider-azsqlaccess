@@ -85,6 +85,7 @@ Use **only** these placeholders:
 | Group display name | `db.reader` |
 | Service principal / managed identity name | `myapp-identity` |
 | Object IDs (and any UUID placeholder) | `00000000-0000-0000-0000-000000000000` |
+| UUID whose bytes must differ (SID byte-order tests) | `00112233-4455-6677-8899-aabbccddeeff` |
 | Server (MSSQL) | `myserver.database.windows.net` |
 | Server (PostgreSQL) | `myserver.postgres.database.azure.com` |
 | Database | `mydb` |

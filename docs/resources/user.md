@@ -77,12 +77,18 @@ Changing this forces resource replacement.
 
 ### Optional
 
+- `client_id` (String) Application (client) ID of the service principal or managed identity. Only for `type = "service_principal"`, where it is required with `skip_graph_lookup = true`: Azure SQL derives a service principal user's SID from its application ID, not its object ID.
+
+Changing an already-set value forces resource replacement. Setting it for the first time, for example after `terraform import`, does not.
 - `default_schema` (String) Default schema for the user. For MSSQL this maps to `DEFAULT_SCHEMA` (defaults to `dbo` when unset). For PostgreSQL this sets `search_path` on the role (defaults to `public` when unset).
 - `object_id` (String) Entra Object (principal) ID of the group or service principal. **Required for `type = "group"` and `type = "service_principal"`; must not be set for `type = "user"`.**
 
 For MSSQL this maps to `WITH OBJECT_ID = '...'` in the `CREATE USER` statement. For PostgreSQL this maps to the second argument of `pgaadauth_create_principal_with_oid`. Both engines use the same Entra Object (principal) ID — the value shown as "Object (principal) ID" in the Azure portal.
 
 Changing an already-set value forces resource replacement. Setting it for the first time after `terraform import` does not — the user already exists in the database and the value is simply recorded in state.
+- `skip_graph_lookup` (Boolean) MSSQL only. When `true`, the user is created from its Entra ID (`CREATE USER ... WITH SID = ..., TYPE = X | E`) instead of `FROM EXTERNAL PROVIDER`, so Azure SQL does not look the principal up in Microsoft Graph and the server's identity needs no Graph permission. The SID is `object_id` for `type = "group"` and `client_id` for `type = "service_principal"`. Not supported for `type = "user"` or on PostgreSQL. Azure SQL does not check that the principal exists or that `name` matches its display name.
+
+It only affects how the user is created: changing it on an existing user changes nothing in the database.
 
 ### Read-Only
 

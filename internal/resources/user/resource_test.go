@@ -67,7 +67,7 @@ func TestUserResource_NewResource(t *testing.T) {
 
 func TestUserResource_Schema_HasRequiredAttributes(t *testing.T) {
 	s := userSchema(t)
-	want := []string{"id", "server", "database", "type", "name", "object_id", "default_schema", "principal_id"}
+	want := []string{"id", "server", "database", "type", "name", "object_id", "client_id", "skip_graph_lookup", "default_schema", "principal_id"}
 	for _, name := range want {
 		if _, ok := s.Attributes[name]; !ok {
 			t.Errorf("schema missing attribute %q", name)
@@ -271,6 +271,59 @@ func TestUserResource_ValidateConfig(t *testing.T) {
 			},
 			wantError: true,
 			want:      "is required",
+		},
+		{
+			name: "client_id on a group rejected",
+			model: userModel{
+				Type:     stringValue("group"),
+				Name:     stringValue("db.reader"),
+				ObjectID: stringValue("00000000-0000-0000-0000-000000000000"),
+				ClientID: stringValue("00000000-0000-0000-0000-000000000000"),
+			},
+			wantError: true,
+			want:      "only valid for type",
+		},
+		{
+			name: "skip_graph_lookup on a user rejected",
+			model: userModel{
+				Type:            stringValue("user"),
+				Name:            stringValue("juan.perez@milanesa.com"),
+				SkipGraphLookup: boolValue(true),
+			},
+			wantError: true,
+			want:      "not supported for type",
+		},
+		{
+			name: "skip_graph_lookup on a group ok",
+			model: userModel{
+				Type:            stringValue("group"),
+				Name:            stringValue("db.reader"),
+				ObjectID:        stringValue("00000000-0000-0000-0000-000000000000"),
+				SkipGraphLookup: boolValue(true),
+			},
+			wantError: false,
+		},
+		{
+			name: "skip_graph_lookup on a service_principal without client_id rejected",
+			model: userModel{
+				Type:            stringValue("service_principal"),
+				Name:            stringValue("myapp-identity"),
+				ObjectID:        stringValue("00000000-0000-0000-0000-000000000000"),
+				SkipGraphLookup: boolValue(true),
+			},
+			wantError: true,
+			want:      "client_id is required",
+		},
+		{
+			name: "skip_graph_lookup on a service_principal with client_id ok",
+			model: userModel{
+				Type:            stringValue("service_principal"),
+				Name:            stringValue("myapp-identity"),
+				ObjectID:        stringValue("00000000-0000-0000-0000-000000000000"),
+				ClientID:        stringValue("00000000-0000-0000-0000-000000000000"),
+				SkipGraphLookup: boolValue(true),
+			},
+			wantError: false,
 		},
 	}
 

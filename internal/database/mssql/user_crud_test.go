@@ -325,3 +325,80 @@ func TestConnector_DeleteUser_Error(t *testing.T) {
 		t.Fatalf("expected error")
 	}
 }
+
+func TestConnector_CreateUser_SkipGraphLookup(t *testing.T) {
+	cases := []struct {
+		name    string
+		user    database.User
+		wantSQL string
+	}{
+		{
+			name: "group uses its object ID as the SID",
+			user: database.User{
+				Type: "group", Name: "db.reader", SkipGraphLookup: true,
+				ObjectID: "00112233-4455-6677-8899-aabbccddeeff",
+			},
+			wantSQL: "CREATE USER [db.reader] WITH SID = 0x33221100554477668899AABBCCDDEEFF, TYPE = X",
+		},
+		{
+			name: "service principal uses its client ID as the SID",
+			user: database.User{
+				Type: "service_principal", Name: "myapp-identity", SkipGraphLookup: true,
+				ObjectID: "00000000-0000-0000-0000-000000000000",
+				ClientID: "00112233-4455-6677-8899-aabbccddeeff",
+			},
+			wantSQL: "CREATE USER [myapp-identity] WITH SID = 0x33221100554477668899AABBCCDDEEFF, TYPE = E",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, mock := newMockedConnector(t)
+			mock.ExpectExec(tc.wantSQL).WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery(readUserSQL).
+				WithArgs(sql.Named("name", tc.user.Name)).
+				WillReturnRows(sqlmock.NewRows([]string{"principal_id", "default_schema_name"}).AddRow(5, ""))
+
+			u := tc.user
+			if err := c.CreateUser(context.Background(), &u); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if u.PrincipalID != 5 {
+				t.Errorf("PrincipalID = %d, want 5", u.PrincipalID)
+			}
+		})
+	}
+}
+
+func TestConnector_CreateUser_SkipGraphLookup_Rejected(t *testing.T) {
+	cases := []struct {
+		name string
+		user database.User
+		want string
+	}{
+		{
+			name: "user type",
+			user: database.User{Type: "user", Name: "juan.perez@milanesa.com", SkipGraphLookup: true},
+			want: "not supported for type",
+		},
+		{
+			name: "service principal without client ID",
+			user: database.User{
+				Type: "service_principal", Name: "myapp-identity", SkipGraphLookup: true,
+				ObjectID: "00000000-0000-0000-0000-000000000000",
+			},
+			want: "client_id",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newMockedConnector(t)
+			u := tc.user
+			err := c.CreateUser(context.Background(), &u)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}

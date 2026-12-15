@@ -6,6 +6,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -44,27 +45,21 @@ func (c *Connector) CreateUser(ctx context.Context, user *database.User) error {
 	//     name). object_id is required for these types and guarantees unambiguous
 	//     resolution.
 	//
+	//   skip_graph_lookup = true, type = "group" or "service_principal":
+	//     → CREATE USER [name] WITH SID = 0x..., TYPE = X (group) | E (service principal)
+	//     The SID is the principal's Entra ID: the group's object ID, or the service
+	//     principal's application (client) ID. Azure SQL then does not resolve the
+	//     principal through Microsoft Graph, so the server's identity needs no Graph
+	//     permission. It also does not check that the principal exists or that the
+	//     name matches its display name.
+	//
 	// T-SQL does not support named parameters in DDL option clauses, so the UUID
 	// must be inlined. We validate the UUID format first — a well-formed UUID
 	// contains only hex digits and hyphens, making injection structurally impossible.
 
-	var createSQL string
-	switch user.Type {
-	case "user":
-		createSQL = fmt.Sprintf(
-			"CREATE USER %s FROM EXTERNAL PROVIDER",
-			quoteName(user.Name),
-		)
-	case "group", "service_principal":
-		if _, err := uuid.Parse(user.ObjectID); err != nil {
-			return fmt.Errorf("object_id %q is not a valid UUID: %w", user.ObjectID, err)
-		}
-		createSQL = fmt.Sprintf(
-			"CREATE USER %s FROM EXTERNAL PROVIDER WITH OBJECT_ID = '%s'",
-			quoteName(user.Name), user.ObjectID,
-		)
-	default:
-		return fmt.Errorf("unknown principal type %q: must be user, group, or service_principal", user.Type)
+	createSQL, err := createUserSQL(user)
+	if err != nil {
+		return err
 	}
 
 	// DDL operations (CREATE USER, ALTER USER) can be chosen as deadlock victims
@@ -92,6 +87,67 @@ func (c *Connector) CreateUser(ctx context.Context, user *database.User) error {
 
 	// Read back computed fields (principal_id, object_id, resolved schema/language).
 	return readUserInto(ctx, c.db, user)
+}
+
+// createUserSQL builds the CREATE USER statement for user, as CreateUser describes.
+func createUserSQL(user *database.User) (string, error) {
+	if user.SkipGraphLookup {
+		return createUserFromIDSQL(user)
+	}
+	switch user.Type {
+	case "user":
+		return fmt.Sprintf(
+			"CREATE USER %s FROM EXTERNAL PROVIDER",
+			quoteName(user.Name),
+		), nil
+	case "group", "service_principal":
+		if _, err := uuid.Parse(user.ObjectID); err != nil {
+			return "", fmt.Errorf("object_id %q is not a valid UUID: %w", user.ObjectID, err)
+		}
+		return fmt.Sprintf(
+			"CREATE USER %s FROM EXTERNAL PROVIDER WITH OBJECT_ID = '%s'",
+			quoteName(user.Name), user.ObjectID,
+		), nil
+	default:
+		return "", fmt.Errorf("unknown principal type %q: must be user, group, or service_principal", user.Type)
+	}
+}
+
+// createUserFromIDSQL builds CREATE USER ... WITH SID for skip_graph_lookup.
+// The SID literal is built from a parsed UUID, so it holds only hex digits.
+func createUserFromIDSQL(user *database.User) (string, error) {
+	var id, principalType, attribute string
+	switch user.Type {
+	case "group":
+		id, principalType, attribute = user.ObjectID, "X", "object_id"
+	case "service_principal":
+		id, principalType, attribute = user.ClientID, "E", "client_id"
+	default:
+		return "", fmt.Errorf("skip_graph_lookup is not supported for type %q: use group or service_principal", user.Type)
+	}
+	sid, err := entraSID(id)
+	if err != nil {
+		return "", fmt.Errorf("%s %q is not a valid UUID: %w", attribute, id, err)
+	}
+	return fmt.Sprintf(
+		"CREATE USER %s WITH SID = %s, TYPE = %s",
+		quoteName(user.Name), sid, principalType,
+	), nil
+}
+
+// entraSID returns the T-SQL binary literal of the SID Azure SQL stores for an
+// Entra principal: its ID in uniqueidentifier byte order, where the first three
+// groups are little-endian.
+func entraSID(id string) (string, error) {
+	u, err := uuid.Parse(id)
+	if err != nil {
+		return "", err
+	}
+	b := u
+	b[0], b[1], b[2], b[3] = u[3], u[2], u[1], u[0]
+	b[4], b[5] = u[5], u[4]
+	b[6], b[7] = u[7], u[6]
+	return "0x" + strings.ToUpper(hex.EncodeToString(b[:])), nil
 }
 
 func (c *Connector) GetUser(ctx context.Context, name string) (*database.User, error) {

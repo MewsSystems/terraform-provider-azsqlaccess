@@ -12,13 +12,19 @@ package database
 //   - "group"             → display name; object_id required for disambiguation.
 //   - "service_principal" → display name; object_id required for disambiguation.
 //
+// SkipGraphLookup (MSSQL only) creates a group or service principal from its
+// Entra ID instead of resolving it through Microsoft Graph: the SID is ObjectID
+// for a group and ClientID for a service principal.
+//
 // PrincipalID is always computed from the DB.
 type User struct {
-	Name          string
-	Type          string // "user" | "group" | "service_principal"
-	DefaultSchema string
-	ObjectID      string // empty for type=user; required for group/service_principal
-	PrincipalID   int64  // computed
+	Name            string
+	Type            string // "user" | "group" | "service_principal"
+	DefaultSchema   string
+	ObjectID        string // empty for type=user; required for group/service_principal
+	ClientID        string // application (client) ID; service_principal only
+	SkipGraphLookup bool   // MSSQL only; see above
+	PrincipalID     int64  // computed
 }
 
 // RoleMember represents a single role → member grant inside a database.

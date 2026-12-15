@@ -116,6 +116,34 @@ func (r *UserResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 					stringplanmodifier.RequiresReplace(),
 				},
 			},
+			"client_id": schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "Application (client) ID of the service principal or managed identity. " +
+					"Only for `type = \"service_principal\"`, where it is required with `skip_graph_lookup = true`: " +
+					"Azure SQL derives a service principal user's SID from its application ID, not its object ID.\n\n" +
+					"Changing an already-set value forces resource replacement. " +
+					"Setting it for the first time, for example after `terraform import`, does not.",
+				Validators: []validator.String{
+					validators.StringUUID(),
+				},
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplaceIf(
+						requiresReplaceIfAlreadySet,
+						"Changing an already-set client_id forces resource replacement.",
+						"Changing an already-set `client_id` forces resource replacement.",
+					),
+				},
+			},
+			"skip_graph_lookup": schema.BoolAttribute{
+				Optional: true,
+				MarkdownDescription: "MSSQL only. When `true`, the user is created from its Entra ID " +
+					"(`CREATE USER ... WITH SID = ..., TYPE = X | E`) instead of `FROM EXTERNAL PROVIDER`, " +
+					"so Azure SQL does not look the principal up in Microsoft Graph and the server's identity " +
+					"needs no Graph permission. The SID is `object_id` for `type = \"group\"` and `client_id` " +
+					"for `type = \"service_principal\"`. Not supported for `type = \"user\"` or on PostgreSQL. " +
+					"Azure SQL does not check that the principal exists or that `name` matches its display name.\n\n" +
+					"It only affects how the user is created: changing it on an existing user changes nothing in the database.",
+			},
 			"default_schema": schema.StringAttribute{
 				Optional: true,
 				Computed: true,
@@ -144,6 +172,8 @@ func (r *UserResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 //   - type = "user"              → object_id must NOT be set
 //   - type = "group"             → object_id is required
 //   - type = "service_principal" → object_id is required
+//   - client_id                  → only for type = "service_principal"
+//   - skip_graph_lookup = true   → not for type = "user"; needs client_id for a service_principal
 func (r *UserResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config userModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -155,6 +185,34 @@ func (r *UserResource) ValidateConfig(ctx context.Context, req resource.Validate
 	// Skip validation in that case — framework will call us again once it is known.
 	if config.Type.IsUnknown() {
 		return
+	}
+
+	if !config.ClientID.IsNull() && !config.ClientID.IsUnknown() && config.Type.ValueString() != "service_principal" {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("client_id"),
+			"client_id is only valid for type = \"service_principal\"",
+			"Only a service principal has an application (client) ID. Remove the client_id attribute.",
+		)
+	}
+
+	if config.SkipGraphLookup.ValueBool() {
+		switch config.Type.ValueString() {
+		case "user":
+			resp.Diagnostics.AddAttributeError(
+				path.Root("skip_graph_lookup"),
+				"skip_graph_lookup is not supported for type = \"user\"",
+				"A user is created by UPN, which Azure SQL resolves through Microsoft Graph. Remove skip_graph_lookup.",
+			)
+		case "service_principal":
+			if config.ClientID.IsNull() {
+				resp.Diagnostics.AddAttributeError(
+					path.Root("client_id"),
+					"client_id is required when skip_graph_lookup = true",
+					"Azure SQL derives a service principal user's SID from its application (client) ID. "+
+						"Provide the application (client) ID shown on the identity's Overview blade.",
+				)
+			}
+		}
 	}
 
 	switch config.Type.ValueString() {
@@ -184,6 +242,13 @@ func (r *UserResource) ValidateConfig(ctx context.Context, req resource.Validate
 			)
 		}
 	}
+}
+
+// requiresReplaceIfAlreadySet replaces the resource only when a value already in
+// state changes, so recording a value for the first time (for example after
+// terraform import) is an in-place update.
+func requiresReplaceIfAlreadySet(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+	resp.RequiresReplace = !req.StateValue.IsNull()
 }
 
 // Configure receives the ConnectorFactory stored by the provider during Configure.
@@ -220,10 +285,12 @@ func (r *UserResource) Create(ctx context.Context, req resource.CreateRequest, r
 	defer conn.Close()
 
 	user := &database.User{
-		Name:          plan.Name.ValueString(),
-		Type:          plan.Type.ValueString(),
-		DefaultSchema: plan.DefaultSchema.ValueString(),
-		ObjectID:      plan.ObjectID.ValueString(),
+		Name:            plan.Name.ValueString(),
+		Type:            plan.Type.ValueString(),
+		DefaultSchema:   plan.DefaultSchema.ValueString(),
+		ObjectID:        plan.ObjectID.ValueString(),
+		ClientID:        plan.ClientID.ValueString(),
+		SkipGraphLookup: plan.SkipGraphLookup.ValueBool(),
 	}
 
 	if err := conn.CreateUser(ctx, user); err != nil {

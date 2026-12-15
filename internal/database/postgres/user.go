@@ -23,6 +23,10 @@ func quoteIdentifier(name string) string {
 }
 
 func (c *Connector) CreateUser(ctx context.Context, user *database.User) error {
+	if user.SkipGraphLookup {
+		return fmt.Errorf("skip_graph_lookup is supported only on Azure SQL, not on PostgreSQL")
+	}
+
 	// Obtain the system database pool lazily — pgaadauth_create_principal only
 	// exists in the "postgres" system database. The pool is cached by the Factory
 	// so subsequent CreateUser calls on the same server reuse it; do not close it.
