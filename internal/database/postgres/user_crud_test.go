@@ -518,7 +518,7 @@ func TestDeleteUser_DatabaseMissing_NoOp(t *testing.T) {
 // ---------- Role already on the server ---------------------------------------
 
 const (
-	listPrincipalSQL = "SELECT * FROM pg_catalog.pgaadauth_list_principals(false) WHERE rolename = $1"
+	listPrincipalSQL = "SELECT principal_type::text, object_id::text, is_admin::int FROM pg_catalog.pgaadauth_list_principals(false) AS p(role_name, principal_type, object_id, tenant_id, is_mfa, is_admin) WHERE role_name = $1"
 	resetSearchPath  = `ALTER ROLE "myapp-identity" RESET search_path`
 	spOID            = "00000000-0000-0000-0000-000000000000"
 	otherOID         = "11111111-1111-1111-1111-111111111111"
@@ -529,14 +529,11 @@ func roleExistsErr() error {
 	return &pgconn.PgError{Code: "42710", Message: `role "myapp-identity" already exists`}
 }
 
-// principalRow mirrors pgaadauth_list_principals' documented columns:
-// rolename, principalType, objectId, tenantId, isMfa, isAdmin.
-func principalRow(name, principalType, objectID string, isAdmin int32) *pgxmock.Rows {
-	return pgxmock.NewRows([]string{"rolename", "principaltype", "objectid", "tenantid", "ismfa", "isadmin"}).
-		AddRow(name, &principalType, &objectID, ptr(spOID), ptr(int32(0)), &isAdmin)
+// principalRow mirrors listPrincipalSQL's selected columns.
+func principalRow(principalType, objectID string, isAdmin int32) *pgxmock.Rows {
+	return pgxmock.NewRows([]string{"principal_type", "object_id", "is_admin"}).
+		AddRow(&principalType, &objectID, &isAdmin)
 }
-
-func ptr[T any](v T) *T { return &v }
 
 // expectSPAlreadyExists sets up a service_principal create that hits an
 // existing role, then the binding lookup returning rows.
@@ -548,7 +545,7 @@ func expectSPAlreadyExists(sys pgxmock.PgxPoolIface, rows *pgxmock.Rows) {
 
 func TestCreateUser_ExistingRoleSamePrincipalIsAdopted(t *testing.T) {
 	c, pool, sys := newMockedConnector(t)
-	expectSPAlreadyExists(sys, principalRow("myapp-identity", "service", spOID, 0))
+	expectSPAlreadyExists(sys, principalRow("service", spOID, 0))
 	pool.ExpectExec(resetSearchPath).WillReturnResult(pgxmock.NewResult("ALTER", 1))
 	pool.ExpectQuery(readUserSQL).WithArgs("myapp-identity").WillReturnRows(userRow(20001, ""))
 
@@ -567,7 +564,7 @@ func TestCreateUser_ExistingRoleGroupAdopted(t *testing.T) {
 	sys.ExpectExec("SELECT pgaadauth_create_principal_with_oid($1, $2, 'group', false, false)").
 		WithArgs("db.reader", spOID).WillReturnError(roleExistsErr())
 	sys.ExpectQuery(listPrincipalSQL).WithArgs("db.reader").
-		WillReturnRows(principalRow("db.reader", "group", spOID, 0))
+		WillReturnRows(principalRow("group", spOID, 0))
 	pool.ExpectExec(`ALTER ROLE "db.reader" RESET search_path`).WillReturnResult(pgxmock.NewResult("ALTER", 1))
 	pool.ExpectQuery(readUserSQL).WithArgs("db.reader").WillReturnRows(userRow(20000, ""))
 
@@ -583,7 +580,7 @@ func TestCreateUser_ExistingRoleLeftoverSearchPathReset(t *testing.T) {
 	for _, schema := range []string{"", "public"} {
 		t.Run("schema="+schema, func(t *testing.T) {
 			c, pool, sys := newMockedConnector(t)
-			expectSPAlreadyExists(sys, principalRow("myapp-identity", "service", spOID, 0))
+			expectSPAlreadyExists(sys, principalRow("service", spOID, 0))
 			pool.ExpectExec(resetSearchPath).WillReturnResult(pgxmock.NewResult("ALTER", 1))
 			pool.ExpectQuery(readUserSQL).WithArgs("myapp-identity").WillReturnRows(userRow(20001, ""))
 
@@ -600,7 +597,7 @@ func TestCreateUser_ExistingRoleLeftoverSearchPathReset(t *testing.T) {
 
 func TestCreateUser_ExistingRoleGetsConfiguredSchema(t *testing.T) {
 	c, pool, sys := newMockedConnector(t)
-	expectSPAlreadyExists(sys, principalRow("myapp-identity", "service", spOID, 0))
+	expectSPAlreadyExists(sys, principalRow("service", spOID, 0))
 	pool.ExpectExec(`ALTER ROLE "myapp-identity" SET search_path TO "reporting"`).
 		WillReturnResult(pgxmock.NewResult("ALTER", 1))
 	pool.ExpectQuery(readUserSQL).WithArgs("myapp-identity").WillReturnRows(userRow(20001, "reporting"))
@@ -621,11 +618,11 @@ func TestCreateUser_ExistingRoleRefused(t *testing.T) {
 		want []string
 	}{
 		"different object ID": {
-			rows: principalRow("myapp-identity", "service", otherOID, 0),
+			rows: principalRow("service", otherOID, 0),
 			want: []string{`"myapp-identity" already exists`, otherOID, spOID},
 		},
 		"different principal type": {
-			rows: principalRow("myapp-identity", "group", spOID, 0),
+			rows: principalRow("group", spOID, 0),
 			want: []string{`"myapp-identity" already exists`, "group", "service"},
 		},
 		"not an Entra role": {
@@ -633,7 +630,7 @@ func TestCreateUser_ExistingRoleRefused(t *testing.T) {
 			want: []string{`"myapp-identity" already exists`, "not bound to a Microsoft Entra principal"},
 		},
 		"Entra administrator": {
-			rows: principalRow("myapp-identity", "service", spOID, 1),
+			rows: principalRow("service", spOID, 1),
 			want: []string{`"myapp-identity" already exists`, "administrator"},
 		},
 		"lookup failure": {
@@ -677,7 +674,7 @@ func TestCreateUser_ExistingRoleTypeUserRefused(t *testing.T) {
 		WithArgs("juan.perez@milanesa.com").
 		WillReturnError(&pgconn.PgError{Code: "42710", Message: `role "juan.perez@milanesa.com" already exists`})
 	sys.ExpectQuery(listPrincipalSQL).WithArgs("juan.perez@milanesa.com").
-		WillReturnRows(principalRow("juan.perez@milanesa.com", "user", spOID, 0))
+		WillReturnRows(principalRow("user", spOID, 0))
 
 	err := c.CreateUser(context.Background(), &database.User{Type: "user", Name: "juan.perez@milanesa.com"})
 	if err == nil {

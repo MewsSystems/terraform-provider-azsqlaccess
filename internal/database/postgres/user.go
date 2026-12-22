@@ -194,19 +194,23 @@ var pgaadauthPrincipalTypes = map[string]string{
 
 // checkExistingPrincipal returns nil only when the existing role user.Name is
 // bound to the same Microsoft Entra principal the resource declares, so taking
-// it over hands no identity's role to another. The columns follow
-// pgaadauth_list_principals' documented return type: rolename, principalType,
-// objectId, tenantId, isMfa, isAdmin.
+// it over hands no identity's role to another.
+//
+// The columns are aliased by position, in the order pgaadauth_list_principals
+// is documented to return them (rolename, principalType, objectId, tenantId,
+// isMfa, isAdmin), because the server rejects the documented name "rolename"
+// (SQLSTATE 42703). The casts accept either an integer or a boolean flag.
 func checkExistingPrincipal(ctx context.Context, sysPool pgxConn, user *database.User) error {
 	var (
-		roleName                          string
-		principalType, objectID, tenantID *string
-		isMfa, isAdmin                    *int32
+		principalType, objectID *string
+		isAdmin                 *int32
 	)
 	err := sysPool.QueryRow(ctx,
-		"SELECT * FROM pg_catalog.pgaadauth_list_principals(false) WHERE rolename = $1",
+		"SELECT principal_type::text, object_id::text, is_admin::int "+
+			"FROM pg_catalog.pgaadauth_list_principals(false) "+
+			"AS p(role_name, principal_type, object_id, tenant_id, is_mfa, is_admin) WHERE role_name = $1",
 		user.Name,
-	).Scan(&roleName, &principalType, &objectID, &tenantID, &isMfa, &isAdmin)
+	).Scan(&principalType, &objectID, &isAdmin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("role %q already exists on the server and is not bound to a Microsoft Entra principal: drop or rename it", user.Name)
 	}
