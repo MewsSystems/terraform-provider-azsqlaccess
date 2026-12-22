@@ -52,6 +52,8 @@ The engine is selected **once** in `provider.Configure()` and injected into all 
 | `GetRoleMember` | `SELECT ... FROM sys.database_role_members` | `SELECT ... FROM pg_auth_members` |
 | `CheckReadAccess` | `HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', ...)` | `has_table_privilege(current_user, ...)` |
 
+PostgreSQL roles and role memberships are server-level, so they outlive a database dropped outside Terraform, which drops its resources from state. When `CreateUser` then finds the role already on the server (SQLSTATE `42710`), it reads the role's Entra binding with `pgaadauth_list_principals(false)` and adopts the role only if it is bound to the same object ID and principal type and is not an Entra administrator; a leftover `search_path` is reset to match the config. Any other role fails with an error naming its binding. A `type = "user"` role is never adopted, because the config has no object ID to compare: import it instead. `CreateRoleMember` adopts a membership that already exists.
+
 ---
 
 ## Provider configuration

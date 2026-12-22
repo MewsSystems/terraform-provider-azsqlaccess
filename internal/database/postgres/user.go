@@ -88,7 +88,19 @@ func (c *Connector) CreateUser(ctx context.Context, user *database.User) error {
 			return fmt.Errorf("unknown principal type %q: must be user, group, or service_principal", user.Type)
 		}
 		return nil
-	}); err != nil {
+	}); isRoleExists(err) {
+		// Roles are server-level, so one can outlive the database, and the state,
+		// of the resource that created it.
+		if err := checkExistingPrincipal(ctx, sysPool, user); err != nil {
+			return err
+		}
+		if user.DefaultSchema == "" || user.DefaultSchema == "public" {
+			stmt := fmt.Sprintf("ALTER ROLE %s RESET search_path", quoteIdentifier(user.Name))
+			if _, err := c.pool.Exec(ctx, stmt); err != nil {
+				return fmt.Errorf("ALTER ROLE RESET search_path: %w", err)
+			}
+		}
+	} else if err != nil {
 		return err
 	}
 
@@ -171,6 +183,61 @@ func (c *Connector) DeleteUser(ctx context.Context, name string) error {
 		}
 		return err
 	})
+}
+
+// pgaadauthPrincipalTypes maps the resource's type to pgaadauth's objectType.
+var pgaadauthPrincipalTypes = map[string]string{
+	"user":              "user",
+	"group":             "group",
+	"service_principal": "service",
+}
+
+// checkExistingPrincipal returns nil only when the existing role user.Name is
+// bound to the same Microsoft Entra principal the resource declares, so taking
+// it over hands no identity's role to another. The columns follow
+// pgaadauth_list_principals' documented return type: rolename, principalType,
+// objectId, tenantId, isMfa, isAdmin.
+func checkExistingPrincipal(ctx context.Context, sysPool pgxConn, user *database.User) error {
+	var (
+		roleName                          string
+		principalType, objectID, tenantID *string
+		isMfa, isAdmin                    *int32
+	)
+	err := sysPool.QueryRow(ctx,
+		"SELECT * FROM pg_catalog.pgaadauth_list_principals(false) WHERE rolename = $1",
+		user.Name,
+	).Scan(&roleName, &principalType, &objectID, &tenantID, &isMfa, &isAdmin)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("role %q already exists on the server and is not bound to a Microsoft Entra principal: drop or rename it", user.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("role %q already exists on the server; reading its Microsoft Entra binding with pgaadauth_list_principals: %w", user.Name, err)
+	}
+
+	gotType, gotOID := deref(principalType), deref(objectID)
+	wantType := pgaadauthPrincipalTypes[user.Type]
+	switch {
+	case isAdmin != nil && *isAdmin != 0:
+		return fmt.Errorf("role %q already exists on the server and is a Microsoft Entra administrator, which this provider never creates: remove the administrator or drop the role", user.Name)
+	case gotType != wantType:
+		return fmt.Errorf("role %q already exists on the server, bound to a Microsoft Entra %s (object ID %s), not a %s: drop or rename it", user.Name, gotType, gotOID, wantType)
+	case user.Type == "user":
+		// pgaadauth_create_principal resolves the UPN itself, so there is no
+		// declared object ID to compare against.
+		return fmt.Errorf("role %q already exists on the server, bound to the Microsoft Entra user with object ID %s; "+
+			"the provider cannot verify that this is the user the UPN names now. "+
+			"If it is, adopt the role with terraform import; otherwise drop it", user.Name, gotOID)
+	case !strings.EqualFold(gotOID, user.ObjectID):
+		return fmt.Errorf("role %q already exists on the server, bound to Microsoft Entra object ID %s, not %s: drop or rename it", user.Name, gotOID, user.ObjectID)
+	}
+	return nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // checkPgaadauthExtension verifies that Microsoft Entra authentication is

@@ -49,17 +49,17 @@ func (c *Connector) GetRoleMember(ctx context.Context, role, member string) (*da
 // CreateRoleMember grants member the role using GRANT ... TO ...
 // Identifiers are double-quoted; PostgreSQL does not support parameters in DDL.
 //
-// We pre-check existence because GRANT is idempotent — it succeeds silently
-// even if the member already has the role. Without this guard, duplicate
-// Terraform resources could silently claim the same DB object, causing state
-// corruption on destroy.
+// An existing membership is adopted rather than refused: memberships are
+// server-level, so one outlives the database, and the state, of the resource
+// that granted it, and the adopted user's role still holds it. Adopting grants
+// nothing beyond what the resource declares.
 func (c *Connector) CreateRoleMember(ctx context.Context, rm *database.RoleMember) error {
 	existing, err := c.GetRoleMember(ctx, rm.Role, rm.Member)
 	if err != nil {
 		return fmt.Errorf("checking existing membership: %w", err)
 	}
 	if existing != nil {
-		return fmt.Errorf("member %q is already in role %q — import this resource instead of creating it", rm.Member, rm.Role)
+		return nil
 	}
 
 	stmt := fmt.Sprintf("GRANT %s TO %s", quoteIdentifier(rm.Role), quoteIdentifier(rm.Member))

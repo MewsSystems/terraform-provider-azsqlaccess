@@ -85,6 +85,7 @@ Use **only** these placeholders:
 | Group display name | `db.reader` |
 | Service principal / managed identity name | `myapp-identity` |
 | Object IDs (and any UUID placeholder) | `00000000-0000-0000-0000-000000000000` |
+| A second, different object ID | `11111111-1111-1111-1111-111111111111` |
 | Server (MSSQL) | `myserver.database.windows.net` |
 | Server (PostgreSQL) | `myserver.postgres.database.azure.com` |
 | Database | `mydb` |
@@ -158,7 +159,7 @@ When a HashiCorp/Plugin-Framework convention conflicts with a third-party sugges
 
 - **Parameter binding** for values: `@p1` (MSSQL), `$1` (pgx).
 - **Identifier quoting** for things that can't be parameter-bound (role names, user names, schema names): `[name]` for MSSQL, `"name"` for PostgreSQL. Always go through the engine's quoting helpers — never string-concatenate into DDL.
-- **Pre-existence check** before `CreateRoleMember` to prevent two resources silently claiming the same underlying grant. The fix path is `terraform import`, surfaced in the error message.
+- **Pre-existence check** before `CreateRoleMember` to prevent two resources silently claiming the same underlying grant. The fix path is `terraform import`, surfaced in the error message. Exception: PostgreSQL adopts an existing membership, because memberships are server-level and outlive a dropped database whose resources left state (see README).
 
 ### Auth
 
@@ -231,7 +232,7 @@ Always finish a deps cycle with `GOTOOLCHAIN=local make generate && go test ./..
 - **Don't hand-edit anything under `docs/`.** It will be overwritten on the next `make generate`.
 - **Don't catch errors with bare `error`.** Wrap with `fmt.Errorf("...: %w", err)` and include `server`/`database`/principal name in the message.
 - **Don't add backwards-compatibility shims** before v1.0. The breaking-change budget is wide open until then; use it to keep the surface clean.
-- **Don't rely on reading `object_id` from the database.** The provider takes it from config or the import ID by design — nowhere else. (It's technically recoverable — MSSQL via `CONVERT(uniqueidentifier, sid)`, PostgreSQL from the `pgaadauth` security label — but the code doesn't, and shouldn't start.)
+- **Don't rely on reading `object_id` from the database.** The provider takes it from config or the import ID by design — nowhere else. (It's technically recoverable — MSSQL via `CONVERT(uniqueidentifier, sid)`, PostgreSQL from the `pgaadauth` security label — but the code doesn't, and shouldn't start.) The one read is PostgreSQL `CreateUser` comparing an existing role's binding against the configured `object_id` before adopting it; the value is never written to state.
 
 ## When in doubt
 
