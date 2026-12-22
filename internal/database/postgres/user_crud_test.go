@@ -514,3 +514,175 @@ func TestDeleteUser_DatabaseMissing_NoOp(t *testing.T) {
 		t.Fatalf("delete against a dropped database must be a no-op; got %v", err)
 	}
 }
+
+// ---------- Role already on the server ---------------------------------------
+
+const (
+	listPrincipalSQL = "SELECT principal_type::text, object_id::text, is_admin::int FROM pg_catalog.pgaadauth_list_principals(false) AS p(role_name, principal_type, object_id, tenant_id, is_mfa, is_admin) WHERE role_name = $1"
+	resetSearchPath  = `ALTER ROLE "myapp-identity" RESET search_path`
+	spOID            = "00000000-0000-0000-0000-000000000000"
+	otherOID         = "11111111-1111-1111-1111-111111111111"
+	createSPSQL      = "SELECT pgaadauth_create_principal_with_oid($1, $2, 'service', false, false)"
+)
+
+func roleExistsErr() error {
+	return &pgconn.PgError{Code: "42710", Message: `role "myapp-identity" already exists`}
+}
+
+// principalRow mirrors listPrincipalSQL's selected columns.
+func principalRow(principalType, objectID string, isAdmin int32) *pgxmock.Rows {
+	return pgxmock.NewRows([]string{"principal_type", "object_id", "is_admin"}).
+		AddRow(&principalType, &objectID, &isAdmin)
+}
+
+// expectSPAlreadyExists sets up a service_principal create that hits an
+// existing role, then the binding lookup returning rows.
+func expectSPAlreadyExists(sys pgxmock.PgxPoolIface, rows *pgxmock.Rows) {
+	expectPgaadAvailable(sys)
+	sys.ExpectExec(createSPSQL).WithArgs("myapp-identity", spOID).WillReturnError(roleExistsErr())
+	sys.ExpectQuery(listPrincipalSQL).WithArgs("myapp-identity").WillReturnRows(rows)
+}
+
+func TestCreateUser_ExistingRoleSamePrincipalIsAdopted(t *testing.T) {
+	c, pool, sys := newMockedConnector(t)
+	expectSPAlreadyExists(sys, principalRow("service", spOID, 0))
+	pool.ExpectExec(resetSearchPath).WillReturnResult(pgxmock.NewResult("ALTER", 1))
+	pool.ExpectQuery(readUserSQL).WithArgs("myapp-identity").WillReturnRows(userRow(20001, ""))
+
+	u := &database.User{Type: "service_principal", Name: "myapp-identity", ObjectID: spOID}
+	if err := c.CreateUser(context.Background(), u); err != nil {
+		t.Fatalf("a role bound to the same principal must be adopted; got %v", err)
+	}
+	if u.PrincipalID != 20001 || u.DefaultSchema != "public" {
+		t.Errorf("got PrincipalID=%d DefaultSchema=%q, want 20001 public", u.PrincipalID, u.DefaultSchema)
+	}
+}
+
+func TestCreateUser_ExistingRoleGroupAdopted(t *testing.T) {
+	c, pool, sys := newMockedConnector(t)
+	expectPgaadAvailable(sys)
+	sys.ExpectExec("SELECT pgaadauth_create_principal_with_oid($1, $2, 'group', false, false)").
+		WithArgs("db.reader", spOID).WillReturnError(roleExistsErr())
+	sys.ExpectQuery(listPrincipalSQL).WithArgs("db.reader").
+		WillReturnRows(principalRow("group", spOID, 0))
+	pool.ExpectExec(`ALTER ROLE "db.reader" RESET search_path`).WillReturnResult(pgxmock.NewResult("ALTER", 1))
+	pool.ExpectQuery(readUserSQL).WithArgs("db.reader").WillReturnRows(userRow(20000, ""))
+
+	u := &database.User{Type: "group", Name: "db.reader", ObjectID: spOID}
+	if err := c.CreateUser(context.Background(), u); err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
+}
+
+// A search_path left on the role must not survive when the config asks for
+// the default, or the result would differ from the plan.
+func TestCreateUser_ExistingRoleLeftoverSearchPathReset(t *testing.T) {
+	for _, schema := range []string{"", "public"} {
+		t.Run("schema="+schema, func(t *testing.T) {
+			c, pool, sys := newMockedConnector(t)
+			expectSPAlreadyExists(sys, principalRow("service", spOID, 0))
+			pool.ExpectExec(resetSearchPath).WillReturnResult(pgxmock.NewResult("ALTER", 1))
+			pool.ExpectQuery(readUserSQL).WithArgs("myapp-identity").WillReturnRows(userRow(20001, ""))
+
+			u := &database.User{Type: "service_principal", Name: "myapp-identity", ObjectID: spOID, DefaultSchema: schema}
+			if err := c.CreateUser(context.Background(), u); err != nil {
+				t.Fatalf("unexpected: %v", err)
+			}
+			if u.DefaultSchema != "public" {
+				t.Errorf("DefaultSchema = %q, want public", u.DefaultSchema)
+			}
+		})
+	}
+}
+
+func TestCreateUser_ExistingRoleGetsConfiguredSchema(t *testing.T) {
+	c, pool, sys := newMockedConnector(t)
+	expectSPAlreadyExists(sys, principalRow("service", spOID, 0))
+	pool.ExpectExec(`ALTER ROLE "myapp-identity" SET search_path TO "reporting"`).
+		WillReturnResult(pgxmock.NewResult("ALTER", 1))
+	pool.ExpectQuery(readUserSQL).WithArgs("myapp-identity").WillReturnRows(userRow(20001, "reporting"))
+
+	u := &database.User{Type: "service_principal", Name: "myapp-identity", ObjectID: spOID, DefaultSchema: "reporting"}
+	if err := c.CreateUser(context.Background(), u); err != nil {
+		t.Fatalf("unexpected: %v", err)
+	}
+	if u.DefaultSchema != "reporting" {
+		t.Errorf("DefaultSchema = %q, want reporting", u.DefaultSchema)
+	}
+}
+
+func TestCreateUser_ExistingRoleRefused(t *testing.T) {
+	cases := map[string]struct {
+		rows *pgxmock.Rows
+		err  error
+		want []string
+	}{
+		"different object ID": {
+			rows: principalRow("service", otherOID, 0),
+			want: []string{`"myapp-identity" already exists`, otherOID, spOID},
+		},
+		"different principal type": {
+			rows: principalRow("group", spOID, 0),
+			want: []string{`"myapp-identity" already exists`, "group", "service"},
+		},
+		"not an Entra role": {
+			err:  pgx.ErrNoRows,
+			want: []string{`"myapp-identity" already exists`, "not bound to a Microsoft Entra principal"},
+		},
+		"Entra administrator": {
+			rows: principalRow("service", spOID, 1),
+			want: []string{`"myapp-identity" already exists`, "administrator"},
+		},
+		"lookup failure": {
+			err:  &pgconn.PgError{Code: "42501", Message: "permission denied for function pgaadauth_list_principals"},
+			want: []string{`"myapp-identity" already exists`, "pgaadauth_list_principals", "permission denied"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c, _, sys := newMockedConnector(t)
+			expectPgaadAvailable(sys)
+			sys.ExpectExec(createSPSQL).WithArgs("myapp-identity", spOID).WillReturnError(roleExistsErr())
+			q := sys.ExpectQuery(listPrincipalSQL).WithArgs("myapp-identity")
+			if tc.err != nil {
+				q.WillReturnError(tc.err)
+			} else {
+				q.WillReturnRows(tc.rows)
+			}
+
+			err := c.CreateUser(context.Background(), &database.User{
+				Type: "service_principal", Name: "myapp-identity", ObjectID: spOID,
+			})
+			if err == nil {
+				t.Fatalf("expected the existing role to be refused")
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error should mention %q; got %v", w, err)
+				}
+			}
+		})
+	}
+}
+
+// type=user supplies no object ID, so nothing proves the existing role's
+// binding is the configured UPN's.
+func TestCreateUser_ExistingRoleTypeUserRefused(t *testing.T) {
+	c, _, sys := newMockedConnector(t)
+	expectPgaadAvailable(sys)
+	sys.ExpectExec("SELECT pgaadauth_create_principal($1, false, false)").
+		WithArgs("juan.perez@milanesa.com").
+		WillReturnError(&pgconn.PgError{Code: "42710", Message: `role "juan.perez@milanesa.com" already exists`})
+	sys.ExpectQuery(listPrincipalSQL).WithArgs("juan.perez@milanesa.com").
+		WillReturnRows(principalRow("user", spOID, 0))
+
+	err := c.CreateUser(context.Background(), &database.User{Type: "user", Name: "juan.perez@milanesa.com"})
+	if err == nil {
+		t.Fatalf("expected an existing type=user role to be refused")
+	}
+	for _, w := range []string{`"juan.perez@milanesa.com" already exists`, spOID, "terraform import"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("error should mention %q; got %v", w, err)
+		}
+	}
+}

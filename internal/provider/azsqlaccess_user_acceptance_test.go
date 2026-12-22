@@ -545,3 +545,80 @@ resource "azsqlaccess_user" "test" {
 		os.Getenv("AZSQLACCESS_TEST_USER_UPN"),
 	)
 }
+
+// ---------- Role already on the server --------------------------------------
+
+// A PostgreSQL role and its memberships are server-level, so they outlive a
+// database dropped outside Terraform, whose resources then leave state. The
+// removed blocks reproduce that state loss without touching the database.
+// Re-creating must adopt the role only when its Entra binding matches, and
+// reset the search_path left on it when the config asks for "public".
+func TestAccUser_adoptExistingRole_postgres(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccUserConfig_adopt_postgres(os.Getenv("AZSQLACCESS_TEST_SP_OBJECT_ID"), "acc_reporting"),
+				Check:  resource.TestCheckResourceAttr("azsqlaccess_user.test", "default_schema", "acc_reporting"),
+			},
+			{
+				Config: postgresProviderConfig + `
+removed {
+  from = azsqlaccess_database_role_member.test
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = azsqlaccess_user.test
+  lifecycle {
+    destroy = false
+  }
+}
+`,
+			},
+			{
+				// Another principal's object ID: the role must not change hands.
+				// Terraform wraps the diagnostic, so any whitespace separates words.
+				Config:      testAccUserConfig_adopt_postgres(os.Getenv("AZSQLACCESS_TEST_GROUP_OBJECT_ID"), "public"),
+				ExpectError: regexp.MustCompile(`bound\s+to\s+Microsoft\s+Entra\s+object\s+ID`),
+			},
+			{
+				Config: testAccUserConfig_adopt_postgres(os.Getenv("AZSQLACCESS_TEST_SP_OBJECT_ID"), "public"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("azsqlaccess_user.test", "default_schema", "public"),
+					resource.TestCheckResourceAttrSet("azsqlaccess_user.test", "principal_id"),
+					resource.TestCheckResourceAttr("azsqlaccess_database_role_member.test", "role", "pg_read_all_data"),
+				),
+			},
+		},
+	})
+}
+
+func testAccUserConfig_adopt_postgres(objectID, schema string) string {
+	return postgresProviderConfig + fmt.Sprintf(`
+resource "azsqlaccess_user" "test" {
+  server         = %q
+  database       = %q
+  type           = "service_principal"
+  name           = %q
+  object_id      = %q
+  default_schema = %q
+}
+
+resource "azsqlaccess_database_role_member" "test" {
+  server   = azsqlaccess_user.test.server
+  database = azsqlaccess_user.test.database
+  role     = "pg_read_all_data"
+  member   = azsqlaccess_user.test.name
+}
+`,
+		os.Getenv("AZSQLACCESS_TEST_POSTGRES_SERVER"),
+		os.Getenv("AZSQLACCESS_TEST_POSTGRES_DATABASE"),
+		os.Getenv("AZSQLACCESS_TEST_SP_NAME"),
+		objectID,
+		schema,
+	)
+}

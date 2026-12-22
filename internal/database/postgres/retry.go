@@ -30,6 +30,13 @@ func isDatabaseMissing(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "3D000"
 }
 
+// isRoleExists reports whether err is the server refusing to create a role
+// that already exists (SQLSTATE 42710).
+func isRoleExists(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42710"
+}
+
 // withRetry executes op with exponential backoff, retrying only on deadlock (40P01).
 // The retry loop is shared with the mssql package via database.Retry.
 func withRetry(ctx context.Context, op func() error) error {

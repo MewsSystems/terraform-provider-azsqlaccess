@@ -87,18 +87,18 @@ func TestCreateRoleMember_Success(t *testing.T) {
 	}
 }
 
-func TestCreateRoleMember_AlreadyMember(t *testing.T) {
+// A membership that outlived its database (or its Terraform state) is taken
+// over as is: it grants nothing beyond what the resource declares.
+func TestCreateRoleMember_AlreadyMemberIsAdopted(t *testing.T) {
 	c, pool, _ := newMockedConnector(t)
 	expectMembershipExists(pool, "pg_read_all_data", "juan.perez@milanesa.com")
+	// No GRANT expected.
 
 	err := c.CreateRoleMember(context.Background(), &database.RoleMember{
 		Role: "pg_read_all_data", Member: "juan.perez@milanesa.com",
 	})
-	if err == nil {
-		t.Fatalf("expected error when membership exists")
-	}
-	if !strings.Contains(err.Error(), "import this resource") {
-		t.Errorf("error should suggest import; got %v", err)
+	if err != nil {
+		t.Fatalf("an existing membership must be adopted; got %v", err)
 	}
 }
 

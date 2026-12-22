@@ -19,6 +19,7 @@ A maintainer helper for the one-time server setup lives in [`fixtures/`](./fixtu
 | 9 | **Azure SQL server + database** | Entra-only. A UAMI with the Entra `Directory Readers` role must be attached as `primary_user_assigned_identity_id` — Azure SQL needs it for Graph lookups during `CREATE USER ... FROM EXTERNAL PROVIDER`. The UAMI can be the CI identity itself if it's already a UAMI with that role. |
 | 10 | **Postgres Flexible Server + database** | Entra-only. No extra MI/Graph setup — pgaadauth takes object IDs directly. |
 | 11 | **Graph read on the CI identity** | `Group.Read.All` + `Application.Read.All` (or the `Directory Readers` role). Only `TestAccUser_{group,servicePrincipal}DeferredObjectID_postgres` need it — they resolve `object_id` through the `azuread` provider instead of hardcoding it, which is the only way to exercise an unknown `object_id` at validate time. Without it those two tests fail on the data-source read; the rest are unaffected. |
+| 12 | **Terraform CLI 1.7 or later** where the suite runs | `TestAccUser_adoptExistingRole_postgres` forgets resources with `removed` blocks, which Terraform 1.7 introduced. CI installs the latest release. |
 
 Items 9 and 10 can be provisioned with [`fixtures/`](./fixtures/README.md) — that's a one-shot apply, not a per-run dependency. The other prereqs you create by hand.
 
