@@ -581,8 +581,9 @@ removed {
 			},
 			{
 				// Another principal's object ID: the role must not change hands.
+				// Terraform wraps the diagnostic, so any whitespace separates words.
 				Config:      testAccUserConfig_adopt_postgres(os.Getenv("AZSQLACCESS_TEST_GROUP_OBJECT_ID"), "public"),
-				ExpectError: regexp.MustCompile(`already exists on the server, bound to Microsoft Entra object ID`),
+				ExpectError: regexp.MustCompile(`bound\s+to\s+Microsoft\s+Entra\s+object\s+ID`),
 			},
 			{
 				Config: testAccUserConfig_adopt_postgres(os.Getenv("AZSQLACCESS_TEST_SP_OBJECT_ID"), "public"),
